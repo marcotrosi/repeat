@@ -1,14 +1,17 @@
 .SILENT:
-.PHONY: all clean dirs
+.PHONY: build clean test
 
-DIRS=bin
+CC      = cc
+CFLAGS  = -Wall -Wextra -pedantic -std=c11
 
-all: clean dirs
-	gcc -Wall -std=c89 -o bin/repeat src/repeat.c
+build: bin/repeat
+
+bin/repeat: src/repeat.c
+	mkdir -p bin
+	$(CC) $(CFLAGS) -o bin/repeat src/repeat.c
 
 clean:
-	rm -rf ${DIRS}
+	rm -rf bin
 
-dirs:
-	mkdir -p ${DIRS}
-
+test: bin/repeat
+	sh tst/run.sh bin/repeat

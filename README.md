@@ -3,8 +3,7 @@
 
 # repeat
 
-Commandline program that repeats a string by a given amount. Supports a separator string, reversing the input string and
-can be used in pipes.
+Command-line program that repeats a string by a given amount. Supports a separator string and reversing the input string.
 
 
 ## Background
@@ -28,15 +27,13 @@ There is also a Rust implementation called [`rpt`](https://github.com/alenpaul20
 
 ## Building
 
-    make
+    make        # builds bin/repeat
+    make test   # runs the tests in tst/
 
 
 ## Examples
 
     $ repeat 3 foo
-    foofoofoo
-
-    $ echo 'foo' | repeat 3
     foofoofoo
 
     $ repeat -s ',' 3 foo
@@ -46,19 +43,22 @@ There is also a Rust implementation called [`rpt`](https://github.com/alenpaul20
     oofoof
 
     $ repeat -e -s '\t' 3 foo
-    foo   foo   foo
+    foo<TAB>foo<TAB>foo
+
+    $ repeat 40 -
+    ----------------------------------------
 
 
 ## Usage
 
-    repeat [-v] [-h] [-n] [-e] [-s <sep>] repetitions [string]
+    repeat [-v] [-h] [-n] [-e] [-s <sep>] repetitions string
 
 
 ## Options
 
     -s <sep>  optional separator string
     -n        do not output the trailing newline
-    -e        interpret some few escape sequences (\\,\t,\n)
+    -e        interpret escape sequences (\\ \a \b \f \n \r \t \v)
     -v        print version info
     -h        print help text
 

@@ -1,24 +1,33 @@
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <unistd.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 
-typedef char bool;
-#define true ((bool)1)
-#define false ((bool)0)
-#define MAX_STR_LEN 4096
-#define MAX_SEP_LEN  512
+#define VERSION "0.4"
+#define USAGE   "USAGE: repeat [-v] [-h] [-n] [-e] [-s <sep>] repetitions string\n"
+
+/* exit codes, keep in sync with EXIT STATUS in man/repeat.1 */
+enum
+{
+   RC_OK            = 0,
+   RC_MISSING_SEP   = 1, /* option -s without value */
+   RC_UNKNOWN_OPT   = 2,
+   RC_ARGS          = 3, /* too few or too many arguments */
+   RC_REPETITIONS   = 4, /* not an integer or out of range */
+   RC_WRITE         = 5
+};
 
 /* functions <<< */
-void printHelp(void)
+static void printHelp(void)
 {
-   printf("USAGE: repeat [-v] [-h] [-n] [-e] [-s <sep>] repetitions [string]\n");
+   printf(USAGE);
    printf("\n");
    printf("OPTIONS:\n");
    printf("  -s <sep>  optional separator string\n");
    printf("  -n        do not output the trailing newline\n");
-   printf("  -e        interpret some few escape sequences (\\\\,\\t,\\n)\n");
+   printf("  -e        interpret escape sequences (\\\\ \\a \\b \\f \\n \\r \\t \\v)\n");
    printf("  -v        print version info\n");
    printf("  -h        print help text\n");
    printf("\n");
@@ -33,230 +42,280 @@ void printHelp(void)
    printf("    => foo\tfoo\tfoo\n");
 }
 
-void printUsage(void)
+static void printUsage(void)
 {
-   fprintf(stderr, "USAGE: repeat [-v] [-h] [-n] [-e] [-s <sep>] repetitions [string]\n");
+   fprintf(stderr, USAGE);
    fprintf(stderr, "run 'repeat -h' for more information\n");
 }
 
-void printVersion(void)
+static void printVersion(void)
 {
-   printf("VERSION: 0.3\n");
+   printf("VERSION: " VERSION "\n");
 }
 
-void reverseString(char* str)
+/* reverses n bytes starting at str */
+static void reverseBytes(char *str, size_t n)
 {
-    char tmp;
-    unsigned long i;
-    unsigned long n = strlen(str);
+   char tmp;
+   size_t i;
 
-    for(i = 0u; i < n / 2; i++)
-    {
-        tmp = str[i];
-        str[i] = str[n - i - 1];
-        str[n - i - 1] = tmp;
-    }
-}
-
-void replEscSeq(char *str)
-{
-   unsigned long rd = 0u;
-   unsigned long wr = 0u;
-   unsigned long n  = strlen(str);
-   bool bslash      = false;
-
-   for(rd = 0u; rd <= n ; rd++)
+   for(i = 0; i < n / 2; i++)
    {
-      if(bslash)
+      tmp = str[i];
+      str[i] = str[n - i - 1];
+      str[n - i - 1] = tmp;
+   }
+}
+
+/* reverses str by UTF-8 character: first the bytes inside each character,
+ * then the whole string, which puts each character's bytes back in order */
+static void reverseString(char *str)
+{
+   size_t n = strlen(str);
+   size_t start = 0;
+   size_t end;
+
+   while(start < n)
+   {
+      end = start + 1;
+      while((end < n) && (((unsigned char)str[end] & 0xC0) == 0x80)) /* continuation byte 10xxxxxx */
       {
-         switch(str[rd])
-         {
-            case '\\':
-               {
-                  wr++;
-                  break;
-               }
-            case 't':
-               {
-                  str[wr] = '\t';
-                  wr++;
-                  break;
-               }
-            case 'n':
-               {
-                  str[wr] = '\n';
-                  wr++;
-                  break;
-               }
-            default:
-               {
-                  wr++;
-                  str[wr] = str[rd];
-                  wr++;
-                  break;
-               }
-         }
-         bslash = false;
+         end++;
       }
-      else
+      reverseBytes(&str[start], end - start);
+      start = end;
+   }
+
+   reverseBytes(str, n);
+}
+
+/* replaces \\ \a \b \f \n \r \t \v in place, other backslashes are kept */
+static void replEscSeq(char *str)
+{
+   const char *rd = str;
+   char *wr       = str;
+   char c;
+
+   while(*rd != '\0')
+   {
+      if(rd[0] == '\\')
       {
-         if(str[rd] == '\\')
+         switch(rd[1])
          {
-            bslash = true;
+            case '\\': c = '\\'; break;
+            case 'a':  c = '\a'; break;
+            case 'b':  c = '\b'; break;
+            case 'f':  c = '\f'; break;
+            case 'n':  c = '\n'; break;
+            case 'r':  c = '\r'; break;
+            case 't':  c = '\t'; break;
+            case 'v':  c = '\v'; break;
+            default:   c = '\0'; break; /* unknown sequence or trailing backslash */
          }
-         else
+
+         if(c != '\0')
          {
-            str[wr] = str[rd];
-            wr++;
+            *wr++ = c;
+            rd += 2;
+            continue;
          }
+      }
+
+      *wr++ = *rd++;
+   }
+
+   *wr = '\0';
+}
+
+/* accepts an optional sign followed by digits only, range -LONG_MAX..LONG_MAX
+ * returns RC_OK or RC_REPETITIONS after reporting the error */
+static int parseRepetitions(const char *str, long *value)
+{
+   const char *p = str;
+
+   if((*p == '+') || (*p == '-'))
+   {
+      p++;
+   }
+
+   if(*p == '\0')
+   {
+      fprintf(stderr, "repeat error: repetitions is not an integer => '%s'\n", str);
+      return RC_REPETITIONS;
+   }
+
+   for(; *p != '\0'; p++)
+   {
+      if((*p < '0') || (*p > '9'))
+      {
+         fprintf(stderr, "repeat error: repetitions is not an integer => '%s'\n", str);
+         return RC_REPETITIONS;
       }
    }
+
+   errno = 0;
+   *value = strtol(str, NULL, 10);
+   if((errno == ERANGE) || (*value == LONG_MIN)) /* -LONG_MIN does not fit into a long */
+   {
+      fprintf(stderr, "repeat error: repetitions out of range => '%s'\n", str);
+      return RC_REPETITIONS;
+   }
+
+   return RC_OK;
+}
+
+/* flushes stdout, returns RC_OK or RC_WRITE after reporting a write error */
+static int flushOutput(void)
+{
+   if((fflush(stdout) == EOF) || ferror(stdout))
+   {
+      fprintf(stderr, "repeat error: write error: %s\n", strerror(errno));
+      return RC_WRITE;
+   }
+
+   return RC_OK;
 }
 
 /* >>> */
 
-int main(int argc, char * const argv[])
+int main(int argc, char *argv[])
 {
-   
-   signed long num_of_repititions = 0u;
-   unsigned long i;
-   unsigned long len;
-   char string[MAX_STR_LEN] = {'\0'};
-   char separator[MAX_SEP_LEN] = {'\0'};
-   FILE* fd = stdin;
+   long repetitions = 0;
+   int rc;
+   long i;
+   char *string;
+   char *separator = NULL;
    bool version = false;
    bool help    = false;
-   bool sep     = false;
    bool escape  = false;
    bool addlf   = true;
-   int opt;
+   int argi;
+   char *c;
 
-   while((opt = getopt(argc, argv, ":vhnes:")) != -1) /* <<< */
+   /* options end at the first argument not starting with '-', at "-" or after "--" <<< */
+   for(argi = 1; argi < argc; argi++)
    {
-      switch(opt)
+      if((argv[argi][0] != '-') || (argv[argi][1] == '\0'))
       {
-         case 'v':
+         break;
+      }
+
+      if(strcmp(argv[argi], "--") == 0)
+      {
+         argi++;
+         break;
+      }
+
+      for(c = &argv[argi][1]; *c != '\0'; c++) /* flags can be combined, e.g. -ne */
+      {
+         if(*c == 's') /* value is the rest of this argument or the next argument */
+         {
+            if(c[1] != '\0')
             {
-               version = true;
-               break;
+               separator = c + 1;
             }
-         case 'h':
+            else if((argi + 1) < argc)
             {
-               help = true;
-               break;
+               argi++;
+               separator = argv[argi];
             }
-         case 'n':
-            {
-               addlf = false;
-               break;
-            }
-         case 'e':
-            {
-               escape = true;
-               break;
-            }
-         case 's':
-            {
-               strncpy(separator, optarg, MAX_SEP_LEN-1); /* strncpy does not append \0 */
-               sep = true;
-               break;
-            }
-         case ':':
+            else
             {
                fprintf(stderr, "repeat error: option -s (separator) needs a string value\n");
-               return 1;
-               break;
+               return RC_MISSING_SEP;
             }
-         case '?':
-            {
-               fprintf(stderr, "repeat error: unknown option => '%c'\n", optopt);
-               return 2;
-               break;
-            }
+            break;
+         }
+
+         switch(*c)
+         {
+            case 'v':
+               {
+                  version = true;
+                  break;
+               }
+            case 'h':
+               {
+                  help = true;
+                  break;
+               }
+            case 'n':
+               {
+                  addlf = false;
+                  break;
+               }
+            case 'e':
+               {
+                  escape = true;
+                  break;
+               }
+            default:
+               {
+                  fprintf(stderr, "repeat error: unknown option => '%c'\n", *c);
+                  return RC_UNKNOWN_OPT;
+               }
+         }
       }
    } /* >>> */
 
    if(help)
    {
       printHelp();
-      return 0;
+      return flushOutput();
    }
 
    if(version)
    {
       printVersion();
-      return 0;
+      return flushOutput();
    }
 
-   if(isatty(fileno(fd))) /* is connected to terminal, string not coming from pipe take second arg */
+   if((argc - argi) != 2)
    {
-      if((argc - optind) < 2)
-      {
-         fprintf(stderr, "repeat error: too few arguments\n");
-         printUsage();
-         return 3;
-      }
-
-      strncpy(string, argv[optind+1], MAX_STR_LEN-1); /* strncpy does not append \0 */
-   }
-   else /* program used in pipe take string from pipe */
-   {
-      if((argc - optind) < 1)
-      {
-         fprintf(stderr, "repeat error: too few arguments\n");
-         printUsage();
-         return 4;
-      }
-
-      fgets(string, MAX_STR_LEN, stdin); /* fgets appends \0 */
+      fprintf(stderr, "repeat error: too %s arguments\n", ((argc - argi) < 2) ? "few" : "many");
+      printUsage();
+      return RC_ARGS;
    }
 
-   len = strlen(string);
+   string = argv[argi+1]; /* argv strings are modifiable, reverse and -e work in place */
 
-   if((len > 0) && (string[len-1] == '\n'))
+   rc = parseRepetitions(argv[argi], &repetitions);
+   if(rc != RC_OK)
    {
-      string[len-1] = '\0';
-   }
-
-   errno = 0;
-   num_of_repititions = strtol(argv[optind], NULL, 10);
-   if(errno != 0)
-   {
-      perror("repeat error: repitition value is not a number");
-      return 5;
+      return rc;
    }
 
    if(escape)
    {
       replEscSeq(string);
 
-      if(sep)
+      if(separator != NULL)
       {
          replEscSeq(separator);
       }
    }
 
-   if(num_of_repititions < 0)
+   if(repetitions < 0)
    {
       reverseString(string);
-      num_of_repititions = labs(num_of_repititions);
+      repetitions = labs(repetitions);
    }
 
-   for(i=0u; i < num_of_repititions ; i++)
+   for(i=0; (i < repetitions) && !ferror(stdout); i++) /* stop on write error */
    {
-      printf("%s", string);
-      if(sep && (i < (num_of_repititions-1)))
+      fputs(string, stdout);
+      if((separator != NULL) && (i < (repetitions-1)))
       {
-         printf("%s", separator);
+         fputs(separator, stdout);
       }
    }
 
    if(addlf) /* add line feed to output */
    {
-      printf("\n");
+      fputc('\n', stdout);
    }
 
-   return 0;
+   return flushOutput();
 }
 
 /* vim: fmr=<<<,>>> fdm=marker
