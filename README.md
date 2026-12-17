@@ -1,3 +1,6 @@
+<img width="1440" height="370" alt="repeat_header" src="https://github.com/user-attachments/assets/b3b87721-9667-46d3-90dd-3c8c32828668" />
+
+
 # repeat
 
 Commandline program that repeats a string by a given amount. Supports a separator string, reversing the input string and
